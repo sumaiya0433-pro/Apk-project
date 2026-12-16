@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sumaiya Telecom</string>
+    <string name="shop_subtitle">Suranjana Cinema Gali, Nandigram</string>
+    <string name="shop_tagline_default">Fast Repair • Genuine Spares • Trusted Khata</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="cloud_sync_ok">Cloud Sync</string>
+    <string name="cloud_sync_offline">Offline Cache</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_jobs">Service</string>
+    <string name="nav_tc">Tc Service</string>
+    <string name="nav_khata">Khata</string>
+    <string name="nav_stock">Stock</string>
+    <string name="nav_cash">Cashbook</string>
+    <string name="nav_phones">Phones</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_note">Notes</string>
+    <string name="nav_staff">Staff</string>
+    <string name="nav_finance">Finance</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_settings">Open Settings</string>
+    <string name="cd_search">Search All Modules</string>
+    <string name="cd_ai_copilot">Open Shop Copilot</string>
+    <string name="cd_tools">Open Quick Tools</string>
+    <string name="cd_qr">Show UPI QR</string>
+    <string name="cd_calculator">Open Quick Calculator</string>
+    <string name="cd_back">Navigate Back</string>
+    <string name="cd_clear">Clear</string>
+    <string name="cd_shop_avatar">Sumaiya Telecom Shop Avatar</string>
+    <string name="cd_hero_banner">Sumaiya Telecom Repair Lab Banner</string>
+    <string name="pin_lock_title">Owner Security PIN</string>
+    <string name="pin_lock_subtitle">Enter 4–6 digit PIN to edit or delete protected cash &amp; finance records</string>
+    <string name="error_no_permission">Your staff account does not have permission for this action.</string>
+    <string name="error_auth_required">Please sign in with Google to continue.</string>
+    <string name="webview_offline_title">Unable to Load Sumaiya Telecom</string>
+    <string name="webview_offline_subtitle">Please check your internet connection and tap Retry to reload the web portal.</string>
+    <string name="webview_retry">Retry</string>
+    <string name="webview_loading">Loading Sumaiya Telecom…</string>
+    <string name="cd_close_popup">Close Popup Window</string>
+</resources>

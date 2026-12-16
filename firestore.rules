@@ -1,0 +1,322 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------- helpers ----------------
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(emailId) {
+      return emailId is string && emailId.size() >= 3 && emailId.size() <= 254 && emailId.matches('^[^/]+@[^/]+$');
+    }
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Email must be signed in AND verified before any staff privilege applies
+    function verifiedEmail() {
+      return request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    // Staff link doc id = lowercase staff email
+    function staffLinkPath() {
+      return /databases/$(database)/documents/sumaiya_telecom_staff_links/$(request.auth.token.email.lower());
+    }
+
+    // The signed-in user is a verified staff member linked to this owner shop
+    function isLinkedStaffOf(ownerUid) {
+      return signedIn()
+        && verifiedEmail()
+        && exists(staffLinkPath())
+        && get(staffLinkPath()).data.ownerUid == ownerUid;
+    }
+
+    // Linked staff who has a permission key (Full Access counts as all keys)
+    function staffHas(ownerUid, key) {
+      return isLinkedStaffOf(ownerUid)
+        && (
+          get(staffLinkPath()).data.accessMode == 'FULL'
+          || get(staffLinkPath()).data.get('permissions', {}).get(key, false) == true
+        );
+    }
+
+    // Module doc (data/{key}) -> permission key the app checks
+    function modulePerm(key) {
+      return key == 'jobs' ? 'jobs'
+        : key == 'stock' ? 'stock'
+        : key == 'cash' ? 'cash'
+        : key == 'parties' ? 'khata'
+        : key == 'phoneDeals' ? 'tc'
+        : key == 'orders' ? 'orders'
+        : key == 'staff' ? 'staff'
+        : 'none';
+    }
+
+    function validModuleDoc(data) {
+      return data.keys().hasOnly(['items', 'updatedAt', 'purgedIds', 'itemIds'])
+        && data.items is list
+        && data.items.size() <= 5000
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('itemIds' in data) || (data.itemIds is list && data.itemIds.size() <= 5000))
+        && (!('purgedIds' in data) || (data.purgedIds is list && data.purgedIds.size() <= 5000));
+    }
+
+    function isValidShopMeta(data) {
+      return data is map
+        && data.keys().size() <= 30
+        && (!('shopTheme' in data) || (data.shopTheme is string && data.shopTheme.size() <= 40))
+        && (!('shopTagline' in data) || (data.shopTagline is string && data.shopTagline.size() <= 200))
+        && (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 100));
+    }
+
+    function isValidPhotoDoc(data, ownerUid) {
+      return data.keys().hasOnly(['data', 'updatedAt', 'ownerUid'])
+        && data.ownerUid == ownerUid
+        && data.data is string
+        && data.data.size() < 900000
+        && data.data.matches('^data:image/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$')
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidActivityLog(data, ownerUid) {
+      return data.ownerUid == ownerUid
+        && data.ts is timestamp
+        && data.ts <= request.time
+        && data.keys().hasOnly(['ownerUid', 'ts', 'tsClient', 'actorName', 'actorEmail',
+          'actorRole', 'action', 'module', 'title', 'detail', 'changes'])
+        && data.action in ['ADD', 'EDIT', 'DELETE']
+        && data.actorRole in ['OWNER', 'STAFF']
+        && data.module is string && data.module.size() <= 60
+        && data.title is string && data.title.size() <= 200
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 1000))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 254))
+        && (!('tsClient' in data) || (data.tsClient is string && data.tsClient.size() <= 64))
+        && data.changes is list && data.changes.size() <= 50;
+    }
+
+    function isValidCashEntry(data, ownerUid) {
+      return data.ownerUid == ownerUid
+        && data.keys().size() <= 40
+        && data.type in ['IN', 'OUT']
+        && data.amt is number
+        && data.amt > 0
+        && data.date is string
+        && data.date.size() <= 32
+        && (!('desc' in data) || (data.desc is string && data.desc.size() <= 500))
+        && (!('mode' in data) || (data.mode is string && data.mode.size() <= 20));
+    }
+
+    function isValidStaffLink(data, staffEmail) {
+      return data.staffEmail == staffEmail
+        && data.staffEmail is string && data.staffEmail.size() <= 254
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.accessMode in ['FULL', 'LIMITED']
+        && data.permissions is map
+        && data.keys().hasOnly(['staffEmail', 'staffName', 'ownerUid', 'accessMode', 'permissions', 'updatedAt']);
+    }
+
+    function isValidUserUpi(data) {
+      return data.keys().size() <= 15
+        && (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120))
+        && (!('upiName' in data) || (data.upiName is string && data.upiName.size() <= 120));
+    }
+
+    function isValidSecurePin(data) {
+      return data.keys().hasOnly(['pinHash', 'updatedAt'])
+        && data.pinHash is string
+        && data.pinHash.size() <= 200;
+    }
+
+    function isValidAppError(data) {
+      return data.uid == request.auth.uid
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.message is string && data.message.size() < 4000
+        && data.keys().size() <= 15;
+    }
+
+    // Staff may write permitted operational modules (never staff list, recycle bin or settings)
+    function staffCanWriteModule(ownerUid, key) {
+      return key in ['jobs', 'stock', 'cash', 'parties', 'phoneDeals', 'orders']
+        && staffHas(ownerUid, modulePerm(key))
+        && (
+          staffHas(ownerUid, 'canAdd')
+          || staffHas(ownerUid, 'canEdit')
+        );
+    }
+
+    // ---------------- shop root + everything under it ----------------
+
+    match /sumaiya_telecom_shops/{ownerUid} {
+
+      allow get: if isValidId(ownerUid) && signedIn() && (request.auth.uid == ownerUid || isLinkedStaffOf(ownerUid));
+      allow list: if false;
+
+      allow create, update: if isValidId(ownerUid) && signedIn() && request.auth.uid == ownerUid && isValidShopMeta(request.resource.data);
+      allow delete: if false;
+
+      // ---- module documents: data/{key} ----
+      match /data/{key} {
+
+        allow get: if isValidId(key) && signedIn() && (
+          request.auth.uid == ownerUid
+          || (key == 'staff' && isLinkedStaffOf(ownerUid))
+          || (key != 'recycleBin' && modulePerm(key) != 'none' && staffHas(ownerUid, modulePerm(key)))
+        );
+        allow list: if signedIn() && request.auth.uid == ownerUid;
+
+        // Owner: unrestricted (validated shape only).
+        allow create, update: if isValidId(key)
+          && key in ['jobs', 'stock', 'cash', 'parties', 'phoneDeals', 'orders', 'staff', 'recycleBin']
+          && signedIn()
+          && validModuleDoc(request.resource.data)
+          && request.auth.uid == ownerUid;
+
+        // Staff create: only with a permitted module and at least one of add/edit.
+        allow create: if isValidId(key) && signedIn() && validModuleDoc(request.resource.data) && staffCanWriteModule(ownerUid, key);
+
+        // Staff update: action-level checks based on how the item count changes.
+        allow update: if isValidId(key) && signedIn() && validModuleDoc(request.resource.data) && staffCanWriteModule(ownerUid, key)
+          && request.resource.data.get('itemIds', null) is list
+          && request.resource.data.itemIds.hasAll(resource.data.get('itemIds', [])) && (
+          request.resource.data.items == resource.data.items
+          || (request.resource.data.items.size() > resource.data.items.size() && staffHas(ownerUid, 'canAdd'))
+          || (request.resource.data.items.size() == resource.data.items.size() && staffHas(ownerUid, 'canEdit'))
+        );
+
+        allow delete: if isValidId(key) && signedIn() && request.auth.uid == ownerUid;
+      }
+
+      // ---- shared photos: photos/{photoId} ----
+      match /photos/{photoId} {
+
+        allow get, list: if signedIn() && (
+          request.auth.uid == ownerUid
+          || isLinkedStaffOf(ownerUid)
+        );
+
+        allow create, update: if isValidId(photoId)
+          && signedIn()
+          && isValidPhotoDoc(request.resource.data, ownerUid)
+          && (
+            request.auth.uid == ownerUid
+            || (isLinkedStaffOf(ownerUid)
+                && (staffHas(ownerUid, 'canAdd') || staffHas(ownerUid, 'canEdit')))
+          );
+
+        allow delete: if isValidId(photoId) && signedIn() && request.auth.uid == ownerUid;
+      }
+
+      // ---- live staff activity log: activity_logs/{logId} (APPEND-ONLY) ----
+      match /activity_logs/{logId} {
+
+        allow get, list: if signedIn() && request.auth.uid == ownerUid;
+
+        allow create: if isValidId(logId)
+          && signedIn()
+          && isValidActivityLog(request.resource.data, ownerUid)
+          && (
+            (request.auth.uid == ownerUid && request.resource.data.actorRole == 'OWNER')
+            || (isLinkedStaffOf(ownerUid) && request.resource.data.actorRole == 'STAFF')
+          );
+
+        allow update, delete: if false;
+      }
+
+      // ---- cashbook entries: cash_entries/{entryId} ----
+      match /cash_entries/{entryId} {
+
+        allow get, list: if signedIn() && (
+          request.auth.uid == ownerUid
+          || staffHas(ownerUid, 'cash')
+          || staffHas(ownerUid, 'jobs')
+          || staffHas(ownerUid, 'orders')
+        );
+
+        allow create, update: if isValidId(entryId)
+          && signedIn()
+          && isValidCashEntry(request.resource.data, ownerUid)
+          && (
+            request.auth.uid == ownerUid
+            || (
+              isLinkedStaffOf(ownerUid)
+              && (staffHas(ownerUid, 'cash') || staffHas(ownerUid, 'jobs') || staffHas(ownerUid, 'orders'))
+              && (staffHas(ownerUid, 'canAdd') || staffHas(ownerUid, 'canEdit'))
+            )
+          );
+
+        allow delete: if isValidId(entryId) && signedIn() && (
+          request.auth.uid == ownerUid
+          || (
+            isLinkedStaffOf(ownerUid)
+            && (staffHas(ownerUid, 'jobs') || staffHas(ownerUid, 'orders'))
+            && staffHas(ownerUid, 'canEdit')
+            && (resource.data.linkedJobId is string || resource.data.linkedOrderId is string)
+          )
+        );
+      }
+    }
+
+    // ---------------- staff links: sumaiya_telecom_staff_links/{staffEmail} ----------------
+
+    match /sumaiya_telecom_staff_links/{staffEmail} {
+
+      allow get: if isValidEmailDocId(staffEmail) && signedIn() && (
+        (verifiedEmail() && staffEmail == request.auth.token.email.lower())
+        || resource.data.ownerUid == request.auth.uid
+      );
+
+      allow list: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isValidEmailDocId(staffEmail)
+        && signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidStaffLink(request.resource.data, staffEmail);
+
+      allow update: if isValidEmailDocId(staffEmail)
+        && signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidStaffLink(request.resource.data, staffEmail);
+
+      allow delete: if isValidEmailDocId(staffEmail) && signedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // ---------------- per-user UPI preferences ----------------
+
+    match /sumaiya_telecom_user_upi/{uid} {
+      allow get: if isValidId(uid) && signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isValidId(uid) && signedIn() && request.auth.uid == uid && isValidUserUpi(request.resource.data);
+      allow delete: if false;
+    }
+
+    // ---------------- owner-only PIN hash (cloud PIN sync) ----------------
+
+    match /sumaiya_telecom_secure/{ownerUid} {
+      allow get: if isValidId(ownerUid) && signedIn() && request.auth.uid == ownerUid;
+      allow list: if false;
+      allow create, update: if isValidId(ownerUid) && signedIn() && request.auth.uid == ownerUid && isValidSecurePin(request.resource.data);
+      allow delete: if false;
+    }
+
+    // ---------------- app error log ----------------
+
+    match /app_errors/{errId} {
+      allow create: if isValidId(errId) && signedIn() && isValidAppError(request.resource.data);
+      allow get, list: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

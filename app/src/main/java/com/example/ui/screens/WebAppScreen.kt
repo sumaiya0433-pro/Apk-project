@@ -1,0 +1,998 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.ui.theme.OrbitronFamily
+import org.json.JSONObject
+import java.io.File
+
+private const val DEFAULT_WEB_APP_URL = "https://asi-shop.vercel.app/index.html"
+
+private val WEBVIEW_NATIVE_BRIDGE_JS = """
+(function() {
+  if (!window.__stContactBridgeReady) {
+    window.__stContactBridgeReady = true;
+    window.__stContactResolvers = {};
+    window.__stOnContactPicked = function(reqId, name, phone) {
+      var cb = window.__stContactResolvers[reqId];
+      if (!cb) return;
+      delete window.__stContactResolvers[reqId];
+      if (name || phone) {
+        cb.resolve([{ name: name ? [name] : [], tel: phone ? [phone] : [] }]);
+      } else {
+        cb.resolve([]);
+      }
+    };
+    try {
+      Object.defineProperty(navigator, 'contacts', {
+        configurable: true,
+        value: {
+          getProperties: async function() { return ['name', 'tel']; },
+          select: function(props, opts) {
+            return new Promise(function(resolve, reject) {
+              if (!window.AndroidContactBridge) {
+                reject(new Error('Contact bridge unavailable'));
+                return;
+              }
+              var reqId = 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+              window.__stContactResolvers[reqId] = { resolve: resolve, reject: reject };
+              window.AndroidContactBridge.openContactPicker(reqId);
+            });
+          }
+        }
+      });
+    } catch (e) {}
+  }
+
+  if (!window.__stCameraPatched && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    window.__stCameraPatched = true;
+    var origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async function(constraints) {
+      var next = constraints;
+      try {
+        if (constraints && typeof constraints.video === 'object' && constraints.video !== null) {
+          var vCopy = Object.assign({}, constraints.video);
+          if (vCopy.width && vCopy.width.ideal === 1280 && vCopy.height && vCopy.height.ideal === 960) {
+            vCopy.width = { ideal: 1920 };
+            vCopy.height = { ideal: 1080 };
+          }
+          next = Object.assign({}, constraints, { video: vCopy });
+        }
+      } catch (e) {}
+
+      var stream;
+      try {
+        stream = await origGUM(next);
+      } catch (e1) {
+        stream = await origGUM(constraints);
+      }
+
+      try {
+        stream.getVideoTracks().forEach(function(track) {
+          if (typeof track.getCapabilities === 'function' && typeof track.applyConstraints === 'function') {
+            var caps = track.getCapabilities() || {};
+            var adv = {};
+            if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
+              if (caps.zoom.min <= 1.0 && caps.zoom.max >= 1.0) {
+                adv.zoom = 1.0;
+              } else {
+                adv.zoom = caps.zoom.min;
+              }
+            }
+            if (Array.isArray(caps.focusMode) && caps.focusMode.indexOf('continuous') !== -1) {
+              adv.focusMode = 'continuous';
+            }
+            if (Object.keys(adv).length > 0) {
+              track.applyConstraints({ advanced: [adv] }).catch(function() {});
+            }
+          }
+        });
+      } catch (e2) {}
+
+      return stream;
+    };
+
+    var camVideoEl = document.getElementById('camVideo');
+    if (camVideoEl && !camVideoEl.__stFocusBound) {
+      camVideoEl.__stFocusBound = true;
+      camVideoEl.style.objectFit = 'contain';
+      camVideoEl.addEventListener('click', function() {
+        try {
+          var s = camVideoEl.srcObject;
+          if (!s) return;
+          s.getVideoTracks().forEach(function(track) {
+            if (typeof track.getCapabilities === 'function' && typeof track.applyConstraints === 'function') {
+              var caps = track.getCapabilities() || {};
+              if (Array.isArray(caps.focusMode)) {
+                var mode = caps.focusMode.indexOf('single-shot') !== -1 ? 'single-shot' :
+                           (caps.focusMode.indexOf('continuous') !== -1 ? 'continuous' : null);
+                if (mode) track.applyConstraints({ advanced: [{ focusMode: mode }] }).catch(function() {});
+              }
+            }
+          });
+        } catch (e) {}
+      });
+    }
+  }
+})();
+""".trimIndent()
+
+private class AndroidDownloadBridge(private val context: Context) {
+    @JavascriptInterface
+    fun saveBase64File(dataUrlOrBase64: String, suggestedName: String, mimeType: String) {
+        runCatching {
+            val cleanMime = mimeType.ifBlank {
+                if (dataUrlOrBase64.startsWith("data:")) {
+                    dataUrlOrBase64.substringAfter("data:").substringBefore(";").ifBlank { "application/octet-stream" }
+                } else {
+                    "application/octet-stream"
+                }
+            }
+            val rawBase64 = if (dataUrlOrBase64.contains(",")) {
+                dataUrlOrBase64.substringAfter(",")
+            } else {
+                dataUrlOrBase64
+            }
+            val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
+            val safeName = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .ifBlank { "sumaiya_export_${System.currentTimeMillis()}" }
+
+            val downloadsCacheDir = File(context.cacheDir, "downloads").apply { mkdirs() }
+            val cachedFile = File(downloadsCacheDir, safeName)
+            cachedFile.writeBytes(bytes)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, cleanMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    }
+                }
+            }
+
+            val shareUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                cachedFile
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = cleanMime
+                putExtra(Intent.EXTRA_STREAM, shareUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Open or Share $safeName").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context, "Saved $safeName", Toast.LENGTH_SHORT).show()
+            }
+        }.onFailure { err ->
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context, "Download failed: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
+private class AndroidContactBridge(
+    private val onPickRequested: (String) -> Unit
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun openContactPicker(requestId: String) {
+        mainHandler.post {
+            onPickRequested(requestId)
+        }
+    }
+}
+
+private fun queryPickedContact(context: Context, uri: Uri): Pair<String, String>? {
+    // 1. Try Phone.CONTENT_URI columns directly (returns selected phone number + name)
+    context.contentResolver.query(
+        uri,
+        arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        ),
+        null,
+        null,
+        null
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
+            val rawNum = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
+            val cleanNum = rawNum.replace(Regex("[\\s\\-()]+"), "")
+            if (name.isNotEmpty() || cleanNum.isNotEmpty()) {
+                return name to cleanNum
+            }
+        }
+    }
+
+    // 2. Fallback if device returned a top-level Contact URI (Contacts.CONTENT_URI)
+    context.contentResolver.query(
+        uri,
+        arrayOf(
+            ContactsContract.Contacts._ID,
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY
+        ),
+        null,
+        null,
+        null
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
+            val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            val contactId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
+            var cleanNum = ""
+            if (contactId.isNotEmpty()) {
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                    "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                    arrayOf(contactId),
+                    null
+                )?.use { pCursor ->
+                    if (pCursor.moveToFirst()) {
+                        val pIdx = pCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                        if (pIdx >= 0) {
+                            cleanNum = pCursor.getString(pIdx).orEmpty().replace(Regex("[\\s\\-()]+"), "").trim()
+                        }
+                    }
+                }
+            }
+            if (name.isNotEmpty() || cleanNum.isNotEmpty()) {
+                return name to cleanNum
+            }
+        }
+    }
+    return null
+}
+
+private fun handleExternalUri(context: Context, uri: Uri?): Boolean {
+    if (uri == null) return false
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val host = uri.host?.lowercase().orEmpty()
+    val isExternalHost = host == "wa.me" || host == "api.whatsapp.com"
+    val isExternalScheme = scheme in listOf("tel", "mailto", "upi", "whatsapp", "sms", "geo")
+
+    if (scheme == "intent") {
+        return runCatching {
+            val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(parsed)
+            true
+        }.getOrDefault(true)
+    }
+
+    if (isExternalScheme || isExternalHost) {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(true)
+    }
+    return false
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun WebAppScreen(
+    url: String = DEFAULT_WEB_APP_URL,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var loadingProgress by remember { mutableIntStateOf(0) }
+    var isErrorState by remember { mutableStateOf(false) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraCaptureRequest by remember { mutableStateOf(false) }
+    var pendingCameraRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingContactRequestId by remember { mutableStateOf<String?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
+
+    // Reference holder so launchers can evaluate JS on the WebView safely
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+
+    fun deliverContactToWebView(reqId: String, name: String, phone: String) {
+        val wv = webViewRef.value ?: return
+        val script = "window.__stOnContactPicked && window.__stOnContactPicked(${JSONObject.quote(reqId)}, ${JSONObject.quote(name)}, ${JSONObject.quote(phone)});"
+        wv.evaluateJavascript(script, null)
+    }
+
+    val captureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingFileCallback
+        val uri = pendingCaptureUri
+        pendingFileCallback = null
+        pendingCaptureUri = null
+        if (cb == null) return@rememberLauncherForActivityResult
+
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            cb.onReceiveValue(arrayOf(uri))
+        } else {
+            cb.onReceiveValue(null)
+        }
+    }
+
+    fun startCameraIntentNow() {
+        val cb = pendingFileCallback ?: return
+        val outUri = runCatching {
+            val dir = File(context.cacheDir, "downloads").apply { mkdirs() }
+            val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+
+        if (outUri == null) {
+            pendingFileCallback = null
+            cb.onReceiveValue(null)
+            return
+        }
+
+        pendingCaptureUri = outUri
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, outUri)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            captureLauncher.launch(intent)
+        }.onFailure {
+            pendingCaptureUri = null
+            pendingFileCallback = null
+            cb.onReceiveValue(null)
+            Toast.makeText(context, "Camera app not available.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingFileCallback
+        pendingFileCallback = null
+        if (cb == null) return@rememberLauncherForActivityResult
+
+        val uris = if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val clipData = result.data?.clipData
+            if (clipData != null && clipData.itemCount > 0) {
+                Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+            } else {
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+                    ?: result.data?.data?.let { arrayOf(it) }
+            }
+        } else {
+            null
+        }
+        cb.onReceiveValue(uris)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val req = pendingCameraRequest
+        pendingCameraRequest = null
+        if (req != null) {
+            if (granted) req.grant(req.resources) else req.deny()
+        }
+
+        if (pendingCameraCaptureRequest) {
+            pendingCameraCaptureRequest = false
+            if (granted) {
+                startCameraIntentNow()
+            } else {
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = null
+                Toast.makeText(context, "Camera permission denied.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val contactPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val reqId = pendingContactRequestId ?: return@rememberLauncherForActivityResult
+        val dataUri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || dataUri == null) {
+            pendingContactRequestId = null
+            deliverContactToWebView(reqId, "", "")
+            return@rememberLauncherForActivityResult
+        }
+
+        try {
+            val picked = queryPickedContact(context, dataUri)
+            pendingContactRequestId = null
+            if (picked != null) {
+                deliverContactToWebView(reqId, picked.first, picked.second)
+            } else {
+                deliverContactToWebView(reqId, "", "")
+            }
+        } catch (_: SecurityException) {
+            pendingContactRequestId = null
+            deliverContactToWebView(reqId, "", "")
+            Toast.makeText(context, "Please allow Contacts permission to select number.", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            pendingContactRequestId = null
+            deliverContactToWebView(reqId, "", "")
+        }
+    }
+
+    fun launchSystemContactPicker(reqId: String) {
+        val phoneIntent = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+        val fallbackIntent = Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI)
+        val started = runCatching {
+            contactPickerLauncher.launch(phoneIntent)
+            true
+        }.getOrElse {
+            runCatching {
+                contactPickerLauncher.launch(fallbackIntent)
+                true
+            }.getOrDefault(false)
+        }
+        if (!started) {
+            pendingContactRequestId = null
+            deliverContactToWebView(reqId, "", "")
+            Toast.makeText(context, "No Contacts app available.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val reqId = pendingContactRequestId ?: return@rememberLauncherForActivityResult
+        // Even if user declined broad READ_CONTACTS, ACTION_PICK Phone.CONTENT_URI can still work via URI grant
+        launchSystemContactPicker(reqId)
+    }
+
+    fun openAndroidPhonebookForWeb(reqId: String) {
+        pendingContactRequestId = reqId
+        val hasContactsPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasContactsPerm) {
+            launchSystemContactPicker(reqId)
+        } else {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    val webView = remember {
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(android.graphics.Color.BLACK)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isScrollbarFadingEnabled = true
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            }
+
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(this, true)
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = userAgentString.replace("; wv", "")
+            }
+
+            addJavascriptInterface(AndroidDownloadBridge(context.applicationContext), "AndroidDownloadBridge")
+            addJavascriptInterface(
+                AndroidContactBridge { reqId -> openAndroidPhonebookForWeb(reqId) },
+                "AndroidContactBridge"
+            )
+
+            setDownloadListener(DownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
+                when {
+                    dlUrl.startsWith("data:") -> {
+                        val fileName = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
+                        AndroidDownloadBridge(context.applicationContext).saveBase64File(dlUrl, fileName, mimeType)
+                    }
+                    dlUrl.startsWith("blob:") -> {
+                        val guessed = URLUtil.guessFileName("export", contentDisposition, mimeType)
+                        val safeMime = mimeType.replace("'", "")
+                        val safeFile = guessed.replace("'", "")
+                        val script = """
+                            (function() {
+                              fetch('$dlUrl')
+                                .then(function(r) { return r.blob(); })
+                                .then(function(blob) {
+                                  var reader = new FileReader();
+                                  reader.onloadend = function() {
+                                    if (window.AndroidDownloadBridge && reader.result) {
+                                      window.AndroidDownloadBridge.saveBase64File(reader.result, '$safeFile', blob.type || '$safeMime');
+                                    }
+                                  };
+                                  reader.readAsDataURL(blob);
+                                });
+                            })();
+                        """.trimIndent()
+                        evaluateJavascript(script, null)
+                    }
+                    else -> {
+                        runCatching {
+                            val fileName = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
+                            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                            val request = DownloadManager.Request(Uri.parse(dlUrl)).apply {
+                                setTitle(fileName)
+                                setMimeType(mimeType)
+                                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                            }
+                            dm.enqueue(request)
+                            Toast.makeText(context, "Downloading $fileName", Toast.LENGTH_SHORT).show()
+                        }.onFailure {
+                            handleExternalUri(context, Uri.parse(dlUrl))
+                        }
+                    }
+                }
+            })
+
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                    isErrorState = false
+                    canGoBack = view?.canGoBack() == true
+                }
+
+                override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                    canGoBack = view?.canGoBack() == true
+                    CookieManager.getInstance().flush()
+                    view?.evaluateJavascript(WEBVIEW_NATIVE_BRIDGE_JS, null)
+                }
+
+                override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
+                    isErrorState = false
+                    view?.evaluateJavascript(WEBVIEW_NATIVE_BRIDGE_JS, null)
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    return handleExternalUri(context, request?.url)
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    val code = error?.errorCode ?: 0
+                    val isRealNetworkError = code != ERROR_UNSUPPORTED_SCHEME && code != -3
+                    if (request?.isForMainFrame == true && isRealNetworkError) {
+                        isErrorState = true
+                    }
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    loadingProgress = newProgress
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    pendingFileCallback?.onReceiveValue(null)
+                    pendingFileCallback = filePathCallback
+
+                    val wantsCapture = fileChooserParams?.isCaptureEnabled == true
+                    val acceptsImage = fileChooserParams?.acceptTypes.orEmpty()
+                        .any { it.contains("image", ignoreCase = true) || it == "*/*" || it.isBlank() }
+
+                    if (wantsCapture && acceptsImage) {
+                        val hasCam = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasCam) {
+                            startCameraIntentNow()
+                        } else {
+                            pendingCameraCaptureRequest = true
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                        return true
+                    }
+
+                    val intent = runCatching {
+                        fileChooserParams?.createIntent()
+                    }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    return runCatching {
+                        fileChooserLauncher.launch(intent)
+                        true
+                    }.getOrElse {
+                        pendingFileCallback = null
+                        filePathCallback?.onReceiveValue(null)
+                        false
+                    }
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request == null) return
+                    val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    if (needsCamera) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            request.grant(request.resources)
+                        } else {
+                            pendingCameraRequest?.deny()
+                            pendingCameraRequest = request
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    } else {
+                        request.grant(request.resources)
+                    }
+                }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val childWebView = WebView(context).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = true
+                            userAgentString = userAgentString.replace("; wv", "")
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                child: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val handled = handleExternalUri(context, request?.url)
+                                if (handled) {
+                                    popupWebView = null
+                                }
+                                return handled
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onCloseWindow(window: WebView?) {
+                                popupWebView = null
+                            }
+                        }
+                    }
+                    popupWebView = childWebView
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                    transport?.webView = childWebView
+                    resultMsg?.sendToTarget()
+                    return true
+                }
+            }
+
+            webViewRef.value = this
+            loadUrl(url)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, webView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> webView.onResume()
+                Lifecycle.Event.ON_PAUSE -> {
+                    webView.onPause()
+                    CookieManager.getInstance().flush()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = null
+            pendingCameraRequest?.deny()
+            pendingCameraRequest = null
+            popupWebView = null
+            webViewRef.value = null
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+
+    BackHandler(enabled = popupWebView != null || canGoBack) {
+        val activePopup = popupWebView
+        if (activePopup != null) {
+            if (activePopup.canGoBack()) {
+                activePopup.goBack()
+            } else {
+                popupWebView = null
+            }
+        } else if (webView.canGoBack()) {
+            webView.goBack()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .imePadding()
+    ) {
+        AndroidView(
+            factory = { webView },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("sumaiya_webview")
+        )
+
+        if (loadingProgress in 1..99 && !isErrorState) {
+            LinearProgressIndicator(
+                progress = { loadingProgress / 100f },
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .align(Alignment.TopCenter)
+            )
+        }
+
+        if (isErrorState) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_launcher_art),
+                            contentDescription = stringResource(R.string.cd_shop_avatar),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.WifiOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.webview_offline_title),
+                            fontFamily = OrbitronFamily,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = stringResource(R.string.webview_offline_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                isErrorState = false
+                                webView.loadUrl(url)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("webview_retry_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.webview_retry),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activePopup = popupWebView
+    if (activePopup != null) {
+        DisposableEffect(activePopup) {
+            onDispose {
+                activePopup.stopLoading()
+                activePopup.destroy()
+            }
+        }
+        Dialog(
+            onDismissRequest = { popupWebView = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(8.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { popupWebView = null }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_close_popup)
+                            )
+                        }
+                    }
+                    AndroidView(
+                        factory = { activePopup },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}

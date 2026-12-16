@@ -1,0 +1,8 @@
+{
+  "name": "Sumaiya Telecom",
+  "description": "Shop, Khata, Staff, Stock, Orders, Finance & Cashbook ERP manager for Sumaiya Telecom (Suranjana Cinema Gali, Nandigram) with Google Sign-In, Cloud Sync, PDF Reports & AI Shop Copilot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,165 @@
+{
+  "entities": {
+    "ShopMeta": {
+      "title": "ShopMeta",
+      "description": "Shop-level settings, brand info, preferences, notes, loans, investments, and expenses for an owner's Sumaiya Telecom workspace.",
+      "type": "object",
+      "properties": {
+        "shopName": { "type": "string", "description": "Display shop name" },
+        "shopTagline": { "type": "string", "description": "Shop tagline shown on dashboard" },
+        "shopTheme": { "type": "string", "description": "Selected visual theme ID" },
+        "notesData": { "type": "object", "description": "Notes, finance loans, investments, expenses, and categories" },
+        "upiPrefs": { "type": "object", "description": "Shop UPI ID, payee name, and sound prefs" },
+        "clockPrefs": { "type": "object", "description": "Customizable clock preferences" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last update" }
+      }
+    },
+    "ModuleDoc": {
+      "title": "ModuleDoc",
+      "description": "Module array container document stored at data/{key} for jobs, stock, parties, phoneDeals, orders, staff, or recycleBin.",
+      "type": "object",
+      "properties": {
+        "items": { "type": "array", "description": "Array of module records" },
+        "itemIds": { "type": "array", "description": "List of record IDs to prevent unauthorized deletions by staff" },
+        "purgedIds": { "type": "array", "description": "List of permanently purged recycle bin record IDs" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of update" }
+      },
+      "required": ["items"]
+    },
+    "PhotoDoc": {
+      "title": "PhotoDoc",
+      "description": "Offloaded raster image payload referenced by photoref:<id>.",
+      "type": "object",
+      "properties": {
+        "data": { "type": "string", "description": "Base64 raster image data URL" },
+        "ownerUid": { "type": "string", "description": "Shop owner UID" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of upload" }
+      },
+      "required": ["data", "ownerUid"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only live audit log entry written by Owner or linked Staff.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Shop owner UID" },
+        "ts": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()" },
+        "tsClient": { "type": "string", "description": "Client ISO timestamp string" },
+        "actorName": { "type": "string", "description": "Actor display name" },
+        "actorEmail": { "type": "string", "description": "Actor email" },
+        "actorRole": { "type": "string", "enum": ["OWNER", "STAFF"] },
+        "action": { "type": "string", "enum": ["ADD", "EDIT", "DELETE"] },
+        "module": { "type": "string", "description": "Module name" },
+        "title": { "type": "string", "description": "Summary title" },
+        "detail": { "type": "string", "description": "Summary detail" },
+        "changes": { "type": "array", "description": "Field diff strings" }
+      },
+      "required": ["ownerUid", "ts", "actorRole", "action", "changes"]
+    },
+    "CashEntry": {
+      "title": "CashEntry",
+      "description": "Individual Cashbook IN/OUT transaction entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Shop owner UID" },
+        "type": { "type": "string", "enum": ["IN", "OUT"] },
+        "mode": { "type": "string", "enum": ["CASH", "ONLINE", "UPI", "SPLIT"] },
+        "amt": { "type": "number", "description": "Total amount (> 0)" },
+        "cashAmt": { "type": "number", "description": "Cash portion if SPLIT" },
+        "onlineAmt": { "type": "number", "description": "Online portion if SPLIT" },
+        "date": { "type": "string", "description": "Transaction date YYYY-MM-DD" },
+        "time": { "type": "string", "description": "Transaction time" },
+        "desc": { "type": "string", "description": "Description / remark" },
+        "linkedJobId": { "type": "string", "description": "Linked Service Job ID" },
+        "linkedOrderId": { "type": "string", "description": "Linked Order ID" }
+      },
+      "required": ["ownerUid", "type", "amt", "date"]
+    },
+    "StaffLink": {
+      "title": "StaffLink",
+      "description": "Role-based permission mapping from lowercase staff Google email to shop ownerUid.",
+      "type": "object",
+      "properties": {
+        "staffEmail": { "type": "string", "description": "Lowercase staff email" },
+        "staffName": { "type": "string", "description": "Staff display name" },
+        "ownerUid": { "type": "string", "description": "Shop owner UID" },
+        "accessMode": { "type": "string", "enum": ["FULL", "LIMITED"] },
+        "permissions": { "type": "object", "description": "Granular module and action permission booleans" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      },
+      "required": ["staffEmail", "staffName", "ownerUid", "accessMode", "permissions"]
+    },
+    "UserUpi": {
+      "title": "UserUpi",
+      "description": "Per-user UPI payment receiving details.",
+      "type": "object",
+      "properties": {
+        "upiId": { "type": "string", "description": "UPI VPA ID" },
+        "upiName": { "type": "string", "description": "Payee display name" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp" }
+      }
+    },
+    "SecurePin": {
+      "title": "SecurePin",
+      "description": "Owner-only salted PBKDF2-SHA256 PIN lock record.",
+      "type": "object",
+      "properties": {
+        "pinHash": { "type": "string", "description": "Salted PBKDF2 hash string" },
+        "updatedAt": { "type": "number", "description": "Epoch milliseconds" }
+      },
+      "required": ["pinHash", "updatedAt"]
+    },
+    "AppError": {
+      "title": "AppError",
+      "description": "Append-only runtime error diagnostics visible to shop owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Reporter UID" },
+        "ownerUid": { "type": "string", "description": "Shop owner UID" },
+        "kind": { "type": "string", "description": "Error kind" },
+        "message": { "type": "string", "description": "Error message" },
+        "stack": { "type": "string", "description": "Truncated stacktrace" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "ownerUid", "message"]
+    }
+  },
+  "firestore": {
+    "/sumaiya_telecom_shops/{ownerUid}": {
+      "schema": { "$ref": "#/entities/ShopMeta" },
+      "description": "Shop metadata and settings per owner."
+    },
+    "/sumaiya_telecom_shops/{ownerUid}/data/{key}": {
+      "schema": { "$ref": "#/entities/ModuleDoc" },
+      "description": "Module document for jobs, stock, parties, phoneDeals, orders, staff, and recycleBin."
+    },
+    "/sumaiya_telecom_shops/{ownerUid}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoDoc" },
+      "description": "Offloaded job and deal photos."
+    },
+    "/sumaiya_telecom_shops/{ownerUid}/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only activity logs."
+    },
+    "/sumaiya_telecom_shops/{ownerUid}/cash_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CashEntry" },
+      "description": "Individual Cashbook IN/OUT documents."
+    },
+    "/sumaiya_telecom_staff_links/{staffEmail}": {
+      "schema": { "$ref": "#/entities/StaffLink" },
+      "description": "Staff email-to-owner role permission link."
+    },
+    "/sumaiya_telecom_user_upi/{uid}": {
+      "schema": { "$ref": "#/entities/UserUpi" },
+      "description": "Per-user UPI configuration."
+    },
+    "/sumaiya_telecom_secure/{ownerUid}": {
+      "schema": { "$ref": "#/entities/SecurePin" },
+      "description": "Owner-only PIN lock hash."
+    },
+    "/app_errors/{errId}": {
+      "schema": { "$ref": "#/entities/AppError" },
+      "description": "Append-only client error diagnostics."
+    }
+  }
+}
