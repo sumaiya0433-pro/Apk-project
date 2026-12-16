@@ -18,6 +18,7 @@ import android.os.Message
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -209,8 +210,291 @@ private val WEBVIEW_NATIVE_BRIDGE_JS = """
       });
     }
   }
+
+  // 1) WebView touch-action & overscroll CSS so horizontal swipes never get stolen by WebView overscroll
+  if (!document.getElementById('stWebViewSwipeStyle')) {
+    var st = document.createElement('style');
+    st.id = 'stWebViewSwipeStyle';
+    st.textContent = [
+      'html, body, #mainAppShell { overscroll-behavior-x: none !important; }',
+      '#mainAppShell main, #mainAppShell main > *, .cloud-card, .form-card, .record-card, .kpi-grid { touch-action: pan-y; }',
+      '#mainNavTabBar, .tab-bar, .filter-chips, .settings-sub-bar, .stk-cat-nav, .rq-cat-pills, .swipe-wrap { touch-action: pan-x pan-y !important; }',
+      '.st-wv-swipe-btn.on { background: rgba(52,199,89,0.18) !important; color: #34c759 !important; border-color: rgba(52,199,89,0.6) !important; }',
+      '.st-quick-swipe-row { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border-line); }',
+      '.st-quick-swipe-pill { padding: 8px 14px; border-radius: 999px; font-size: 12px; font-weight: 800; border: 1px solid var(--border-line); background: var(--input-bg); color: var(--text-sub); cursor: pointer; }',
+      '.st-quick-swipe-pill.on { background: #34c759; color: #000; border-color: #34c759; }'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  // 2) Settings Sliding Swipe ON/OFF button inside Settings (#paneSettings)
+  function isSwipeOn() {
+    try {
+      if (typeof isUiSwipeSlideEnabled === 'function') return !!isUiSwipeSlideEnabled();
+      var v = localStorage.getItem('st_ui_swipe_slide_v1');
+      return v === null ? true : v === '1';
+    } catch (e) { return true; }
+  }
+
+  function toggleSwipeFromSettings() {
+    var next = !isSwipeOn();
+    if (typeof saveUiSwipeSlideSetting === 'function') {
+      saveUiSwipeSlideSetting(next);
+    } else {
+      try { localStorage.setItem('st_ui_swipe_slide_v1', next ? '1' : '0'); } catch (e) {}
+      var chk = document.getElementById('chkUiSwipeSlide');
+      if (chk) chk.checked = next;
+    }
+    syncSettingsSwipeButtons();
+  }
+
+  function syncSettingsSwipeButtons() {
+    var on = isSwipeOn();
+    var subBtn = document.getElementById('setNumSwipeBtn');
+    if (subBtn) {
+      subBtn.classList.toggle('on', on);
+      subBtn.textContent = '13. 👆 Swipe ' + (on ? 'On' : 'Off');
+    }
+    var quickBtn = document.getElementById('btnSettingsQuickSwipeToggle');
+    if (quickBtn) {
+      quickBtn.classList.toggle('on', on);
+      quickBtn.textContent = on ? '👆 Swipe: ON' : '🚫 Swipe: OFF';
+    }
+  }
+
+  function ensureSettingsSwipeControls() {
+    var bar = document.querySelector('#paneSettings .settings-sub-bar');
+    if (bar && !document.getElementById('setNumSwipeBtn')) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'setNumSwipeBtn';
+      btn.className = 'settings-sub-btn settings-sub-num st-wv-swipe-btn';
+      btn.onclick = toggleSwipeFromSettings;
+      var hideBtn = document.getElementById('setNumHideBtn');
+      if (hideBtn && hideBtn.nextSibling) {
+        bar.insertBefore(btn, hideBtn.nextSibling);
+      } else {
+        bar.appendChild(btn);
+      }
+    }
+    var quickCard = document.querySelector('#paneSettings .settings-quick-card');
+    if (quickCard && !document.getElementById('stQuickSwipeRow')) {
+      var row = document.createElement('div');
+      row.id = 'stQuickSwipeRow';
+      row.className = 'st-quick-swipe-row';
+      row.innerHTML = '<div><div style="font-weight:800; font-size:12.5px;">👆 Sliding Swipe Switch</div><div style="font-size:11px; color:var(--text-sub);">Left / Right slide se pages switch karein</div></div>';
+      var pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'btnSettingsQuickSwipeToggle';
+      pill.className = 'st-quick-swipe-pill';
+      pill.onclick = toggleSwipeFromSettings;
+      row.appendChild(pill);
+      quickCard.appendChild(row);
+    }
+    syncSettingsSwipeButtons();
+  }
+
+  if (!window.__stSettingsSwipeTimer) {
+    ensureSettingsSwipeControls();
+    window.__stSettingsSwipeTimer = setInterval(ensureSettingsSwipeControls, 1000);
+  } else {
+    ensureSettingsSwipeControls();
+  }
+
+  // 3) Reliable WebView swipe fallback if Chromium cancels native touchend
+  if (!window.__stSwipeFallbackReady) {
+    window.__stSwipeFallbackReady = true;
+    var SKIP_SEL = 'input,textarea,select,canvas,[contenteditable="true"],#mainNavTabBar,.tab-bar,.filter-chips,.settings-sub-bar,.sec-action-row,.stk-trigger-row,.kh-type-switch,#jPatternWrap,#tcPatternWrap,#jPatternPad,#tcPatternPad';
+
+    function inHorizScroller(el) {
+      for (var n = el; n && n !== document.body; n = n.parentElement) {
+        if (n.scrollWidth > n.clientWidth + 4) {
+          var ox = getComputedStyle(n).overflowX;
+          if (ox === 'auto' || ox === 'scroll') return true;
+        }
+      }
+      return false;
+    }
+
+    function swipeDisabledNow() {
+      if (!isSwipeOn()) return true;
+      var shell = document.getElementById('mainAppShell');
+      if (!shell || shell.style.display === 'none') return true;
+      return Array.from(document.querySelectorAll('.modal-curtain')).some(function(m) {
+        return getComputedStyle(m).display !== 'none';
+      });
+    }
+
+    function currentInnerSig() {
+      var t = typeof activeTabId !== 'undefined' ? activeTabId : '';
+      if (t === 'jobs' && typeof jobCatView !== 'undefined') return 'jobs:' + jobCatView;
+      if (t === 'tc' && typeof tcCatView !== 'undefined') return 'tc:' + tcCatView;
+      if (t === 'khata' && typeof currentKhataType !== 'undefined') return 'khata:' + currentKhataType;
+      if (t === 'finance' && typeof financeSubTab !== 'undefined') return 'fin:' + financeSubTab;
+      if (t === 'stock') return 'stock:' + (typeof stockStatusFilter !== 'undefined' ? stockStatusFilter : '') + ':' + (typeof activeStockOption !== 'undefined' ? activeStockOption : '');
+      if (t === 'settings') {
+        var act = document.querySelector('#paneSettings .settings-sub-btn.active');
+        return 'set:' + (act ? act.id : '');
+      }
+      return t;
+    }
+
+    function triggerJelly(el, dir) {
+      if (!el) return;
+      var cls = dir > 0 ? 'nav-jelly-l' : 'nav-jelly-r';
+      el.classList.remove('nav-jelly-l', 'nav-jelly-r');
+      void el.offsetWidth;
+      el.classList.add(cls);
+      el.addEventListener('animationend', function() { el.classList.remove(cls); }, { once: true });
+    }
+
+    function fallbackNavigate(dir) {
+      var tab = typeof activeTabId !== 'undefined' ? activeTabId : '';
+      if (tab === 'jobs' && typeof setJobCatView === 'function') {
+        var jItems = ['PICKUP', 'DELIVERY', 'DASHBOARD'];
+        var ji = jItems.indexOf(typeof jobCatView !== 'undefined' ? jobCatView : 'PICKUP');
+        if (ji !== -1 && jItems[ji + dir]) {
+          setJobCatView(jItems[ji + dir], false);
+          triggerJelly(document.getElementById('jobTicketsList'), dir);
+          return true;
+        }
+      } else if (tab === 'tc' && typeof setJobCatView === 'function') {
+        var tItems = ['SUBMIT', 'COLLECT'];
+        var ti = tItems.indexOf(typeof tcCatView !== 'undefined' ? tcCatView : 'SUBMIT');
+        if (ti !== -1 && tItems[ti + dir]) {
+          setJobCatView(tItems[ti + dir], true);
+          triggerJelly(document.getElementById('tcTicketsList'), dir);
+          return true;
+        }
+      } else if (tab === 'khata' && typeof switchKhataType === 'function') {
+        var kItems = ['CUSTOMER', 'SUPPLIER'];
+        var ki = kItems.indexOf(typeof currentKhataType !== 'undefined' ? currentKhataType : 'CUSTOMER');
+        if (ki !== -1 && kItems[ki + dir]) {
+          switchKhataType(kItems[ki + dir]);
+          triggerJelly(document.getElementById('khataPartiesList'), dir);
+          return true;
+        }
+      } else if (tab === 'stock' && typeof stockCategoriesConfig !== 'undefined' && Array.isArray(stockCategoriesConfig)) {
+        var stItems = stockCategoriesConfig.concat(['LOW_ALERT']);
+        var stCur = (typeof stockStatusFilter !== 'undefined' && stockStatusFilter === 'LOW_ALERT')
+          ? 'LOW_ALERT'
+          : ((typeof activeStockOption !== 'undefined' && stItems.indexOf(activeStockOption) !== -1) ? activeStockOption : stItems[0]);
+        var sti = stItems.indexOf(stCur);
+        if (sti !== -1 && stItems[sti + dir]) {
+          var nextSt = stItems[sti + dir];
+          if (nextSt === 'LOW_ALERT') { stockStatusFilter = 'LOW_ALERT'; }
+          else { stockStatusFilter = 'ALL'; activeStockOption = nextSt; }
+          if (typeof renderStockCategoryUI === 'function') renderStockCategoryUI();
+          if (typeof renderStockCards === 'function') renderStockCards();
+          triggerJelly(document.getElementById('stockItemsList'), dir);
+          return true;
+        }
+      } else if (tab === 'finance' && typeof switchFinanceSubTab === 'function') {
+        var fItems = ['LOANS', 'INVESTMENTS', 'EXPENSES'];
+        var fi = fItems.indexOf(typeof financeSubTab !== 'undefined' ? financeSubTab : 'LOANS');
+        if (fi !== -1 && fItems[fi + dir]) {
+          switchFinanceSubTab(fItems[fi + dir]);
+          return true;
+        }
+      } else if (tab === 'settings' && typeof switchSettingsSubTab === 'function') {
+        var sItems = ['backup', 'gdrive', 'recycle', 'display', 'theme', 'customize'];
+        var actBtn = document.querySelector('#paneSettings .settings-sub-btn.active');
+        var curSet = 'backup';
+        if (actBtn && actBtn.id) {
+          var m = /^setSub([A-Za-z]+)Btn$/.exec(actBtn.id);
+          if (m && sItems.indexOf(m[1].toLowerCase()) !== -1) curSet = m[1].toLowerCase();
+        }
+        var si = sItems.indexOf(curSet);
+        if (si !== -1 && sItems[si + dir]) { switchSettingsSubTab(sItems[si + dir]); return true; }
+      }
+      var order = Array.from(document.querySelectorAll('#mainNavTabBar [data-tab]')).map(function(b) {
+        return b.getAttribute('data-tab');
+      });
+      var idx = order.indexOf(tab);
+      if (idx !== -1 && order[idx + dir] && typeof switchTab === 'function') {
+        var targetTab = order[idx + dir];
+        switchTab(targetTab);
+        var paneEl = document.getElementById('pane' + targetTab.charAt(0).toUpperCase() + targetTab.slice(1));
+        triggerJelly(paneEl, dir);
+        return true;
+      }
+      return false;
+    }
+
+    var pState = null;
+    document.addEventListener('pointerdown', function(e) {
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      if (e.clientX < 20 || e.clientX > window.innerWidth - 20) return;
+      var el = e.target instanceof Element ? e.target : null;
+      if (!el || el.closest(SKIP_SEL) || inHorizScroller(el) || swipeDisabledNow()) return;
+      pState = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        t: Date.now(),
+        tab: typeof activeTabId !== 'undefined' ? activeTabId : '',
+        sig: currentInnerSig()
+      };
+    }, true);
+
+    document.addEventListener('pointermove', function(e) {
+      if (!pState || e.pointerId !== pState.id) return;
+      pState.lastX = e.clientX;
+      pState.lastY = e.clientY;
+    }, true);
+
+    function finishPointer(e, isCancel) {
+      if (!pState || e.pointerId !== pState.id) return;
+      var st = pState;
+      pState = null;
+      var endX = (typeof e.clientX === 'number' && e.clientX !== 0) ? e.clientX : st.lastX;
+      var endY = (typeof e.clientY === 'number' && e.clientY !== 0) ? e.clientY : st.lastY;
+      var dx = endX - st.x;
+      var dy = endY - st.y;
+      var dt = Date.now() - st.t;
+      if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.3 && Math.abs(dy) <= 120 && dt <= 950) {
+        var dir = dx < 0 ? 1 : -1;
+        setTimeout(function() {
+          var nowTab = typeof activeTabId !== 'undefined' ? activeTabId : '';
+          var nowSig = currentInnerSig();
+          if (nowTab === st.tab && nowSig === st.sig && !swipeDisabledNow()) {
+            fallbackNavigate(dir);
+          }
+        }, isCancel ? 10 : 45);
+      }
+    }
+
+    document.addEventListener('pointerup', function(e) { finishPointer(e, false); }, true);
+    document.addEventListener('pointercancel', function(e) { finishPointer(e, true); }, true);
+  }
 })();
 """.trimIndent()
+
+@SuppressLint("ClickableViewAccessibility")
+private class SwipeFriendlyWebView(context: Context) : WebView(context) {
+    private var downX = 0f
+    private var downY = 0f
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = kotlin.math.abs(event.x - downX)
+                val dy = kotlin.math.abs(event.y - downY)
+                if (dx > dy) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+}
 
 private class AndroidDownloadBridge(private val context: Context) {
     @JavascriptInterface
@@ -567,7 +851,7 @@ fun WebAppScreen(
     }
 
     val webView = remember {
-        WebView(context).apply {
+        SwipeFriendlyWebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -575,7 +859,8 @@ fun WebAppScreen(
             setBackgroundColor(android.graphics.Color.BLACK)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isScrollbarFadingEnabled = true
-            overScrollMode = View.OVER_SCROLL_ALWAYS
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             }
