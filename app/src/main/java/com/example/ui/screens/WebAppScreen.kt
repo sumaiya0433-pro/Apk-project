@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,7 @@ import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import java.security.MessageDigest
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -469,6 +472,276 @@ private val WEBVIEW_NATIVE_BRIDGE_JS = """
     document.addEventListener('pointerup', function(e) { finishPointer(e, false); }, true);
     document.addEventListener('pointercancel', function(e) { finishPointer(e, true); }, true);
   }
+
+  // 4) Manual File Backup & Download Bridge:
+  // Android WebView exposes showDirectoryPicker but cannot open folder picker UI,
+  // which blocks exportFullBackupFile() with a toast and stalls. Remove it so
+  // exportFullBackupFile() uses the Android Downloads flow with exact .json filenames.
+  if (!window.__stBackupHookReady) {
+    window.__stBackupHookReady = true;
+    try {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true
+      });
+    } catch (e) {
+      try { window.showDirectoryPicker = undefined; } catch (e2) {}
+    }
+
+    var origAnchorClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+      var self = this;
+      var args = arguments;
+      try {
+        var dlName = self.getAttribute('download');
+        var href = self.getAttribute('href') || self.href || '';
+        if (dlName && window.AndroidDownloadBridge && (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0)) {
+          if (href.indexOf('data:') === 0) {
+            window.AndroidDownloadBridge.saveBase64File(href, dlName, 'application/json');
+            return;
+          }
+          if (href.indexOf('blob:') === 0) {
+            fetch(href)
+              .then(function(r) { return r.blob(); })
+              .then(function(blob) {
+                var reader = new FileReader();
+                reader.onloadend = function() {
+                  if (window.AndroidDownloadBridge && reader.result) {
+                    window.AndroidDownloadBridge.saveBase64File(reader.result, dlName, blob.type || 'application/json');
+                  }
+                };
+                reader.readAsDataURL(blob);
+              })
+              .catch(function() {
+                origAnchorClick.apply(self, args);
+              });
+            return;
+          }
+        }
+      } catch (e) {}
+      return origAnchorClick.apply(self, args);
+    };
+  }
+
+  // 5) Unlimited Native Overflow Storage for Android WebView (~5 MB localStorage fix):
+  // Offloads heavy rolling snapshots (_snaps, st_pre_restore_backup, st_sync_base_) to
+  // app-private files via AndroidStorageBridge and catches any remaining QuotaExceededError
+  // so uploading QR background images, shop photos, clock backgrounds, and saving settings/data never fails.
+  if (!window.__stStorageBridgeReady && window.AndroidStorageBridge) {
+    window.__stStorageBridgeReady = true;
+    try {
+      var origGetItem = Storage.prototype.getItem;
+      var origSetItem = Storage.prototype.setItem;
+      var origRemoveItem = Storage.prototype.removeItem;
+      var origClear = Storage.prototype.clear;
+
+      function isBloatKey(k) {
+        if (!k) return false;
+        return /_snaps$|st_pre_restore_backup|st_sync_base_/i.test(k);
+      }
+
+      function isSecondaryLargeKey(k) {
+        if (!k) return false;
+        return isBloatKey(k) || /st_ai_chat_history|st_activity_log/i.test(k);
+      }
+
+      function sweepBloatToNative(ls) {
+        var moved = 0;
+        try {
+          var keys = [];
+          for (var i = 0; i < ls.length; i++) {
+            var k = ls.key(i);
+            if (k && isSecondaryLargeKey(k)) keys.push(k);
+          }
+          for (var j = 0; j < keys.length; j++) {
+            var key = keys[j];
+            var v = origGetItem.call(ls, key);
+            if (v !== null && v !== undefined) {
+              if (window.AndroidStorageBridge.setItem(key, String(v))) {
+                origRemoveItem.call(ls, key);
+                moved++;
+              }
+            }
+          }
+        } catch (e) {}
+        return moved;
+      }
+
+      Storage.prototype.getItem = function(key) {
+        var val = origGetItem.call(this, key);
+        if (val === null && this === window.localStorage && key) {
+          try {
+            if (window.AndroidStorageBridge.hasKey(String(key))) {
+              return window.AndroidStorageBridge.getItem(String(key));
+            }
+          } catch (e) {}
+        }
+        return val;
+      };
+
+      Storage.prototype.setItem = function(key, value) {
+        var k = String(key);
+        var v = String(value);
+        if (this === window.localStorage && isBloatKey(k)) {
+          try {
+            if (window.AndroidStorageBridge.setItem(k, v)) {
+              try { origRemoveItem.call(this, k); } catch (e0) {}
+              return;
+            }
+          } catch (e1) {}
+        }
+        try {
+          origSetItem.call(this, k, v);
+          if (this === window.localStorage) {
+            try { window.AndroidStorageBridge.removeItem(k); } catch (e2) {}
+          }
+        } catch (err) {
+          if (this === window.localStorage) {
+            sweepBloatToNative(this);
+            try {
+              origSetItem.call(this, k, v);
+              try { window.AndroidStorageBridge.removeItem(k); } catch (e3) {}
+              return;
+            } catch (err2) {
+              try {
+                if (window.AndroidStorageBridge.setItem(k, v)) {
+                  try { origRemoveItem.call(this, k); } catch (e4) {}
+                  return;
+                }
+              } catch (e5) {}
+            }
+          }
+          throw err;
+        }
+      };
+
+      Storage.prototype.removeItem = function(key) {
+        origRemoveItem.call(this, key);
+        if (this === window.localStorage && key) {
+          try { window.AndroidStorageBridge.removeItem(String(key)); } catch (e) {}
+        }
+      };
+
+      Storage.prototype.clear = function() {
+        origClear.call(this);
+        if (this === window.localStorage) {
+          try { window.AndroidStorageBridge.clearAll(); } catch (e) {}
+        }
+      };
+
+      // Immediately free bloat already sitting inside WebView localStorage
+      sweepBloatToNative(window.localStorage);
+
+      // Re-apply visual branding/preferences if any had previously been overflowed
+      try { if (typeof applyUpiQrBg === 'function') applyUpiQrBg(); } catch (e) {}
+      try { if (typeof paintUpiBgPreview === 'function') paintUpiBgPreview(); } catch (e) {}
+      try { if (typeof applyShopAvatar === 'function') applyShopAvatar(); } catch (e) {}
+      try { if (typeof loadClockPreferences === 'function') loadClockPreferences(); } catch (e) {}
+    } catch (e) {}
+  }
+
+  // 6) File input hardening: fix empty MIME types from some Android gallery pickers and
+  // reset image input value after read so re-selecting the same image always fires onchange.
+  if (!window.__stFileInputFixReady) {
+    window.__stFileInputFixReady = true;
+    document.addEventListener('change', function(e) {
+      var el = e.target;
+      if (!el || el.tagName !== 'INPUT' || el.type !== 'file') return;
+      try {
+        var accept = (el.accept || '').toLowerCase();
+        if (accept.indexOf('image') !== -1 && el.files && el.files.length > 0) {
+          for (var i = 0; i < el.files.length; i++) {
+            var f = el.files[i];
+            if (f && !f.type) {
+              try {
+                Object.defineProperty(f, 'type', { value: 'image/jpeg', configurable: true });
+              } catch (e1) {}
+            }
+          }
+          setTimeout(function() {
+            try { el.value = ''; } catch (e2) {}
+          }, 2500);
+        }
+      } catch (err) {}
+    }, true);
+  }
+
+  // 7) Clipboard & Web Share API polyfills for Android WebView
+  if (!window.__stShareClipReady) {
+    window.__stShareClipReady = true;
+    if (window.AndroidClipboardBridge) {
+      try {
+        if (!navigator.clipboard) {
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+              writeText: function(txt) {
+                return window.AndroidClipboardBridge.copyText(String(txt || ''))
+                  ? Promise.resolve()
+                  : Promise.reject(new Error('Clipboard unavailable'));
+              }
+            }
+          });
+        } else if (typeof navigator.clipboard.writeText === 'function') {
+          var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+          navigator.clipboard.writeText = function(txt) {
+            return origWriteText(txt).catch(function() {
+              if (window.AndroidClipboardBridge && window.AndroidClipboardBridge.copyText(String(txt || ''))) {
+                return Promise.resolve();
+              }
+              return Promise.reject(new Error('Clipboard failed'));
+            });
+          };
+        }
+      } catch (e) {}
+    }
+
+    if (!navigator.share && (window.AndroidShareBridge || window.AndroidDownloadBridge)) {
+      try {
+        navigator.canShare = function(data) {
+          return !!(data && (data.text || data.title || data.url || (data.files && data.files.length)));
+        };
+        navigator.share = function(data) {
+          return new Promise(function(resolve, reject) {
+            try {
+              if (data && data.files && data.files.length && window.AndroidDownloadBridge) {
+                var file = data.files[0];
+                var reader = new FileReader();
+                reader.onloadend = function() {
+                  if (reader.result) {
+                    window.AndroidDownloadBridge.saveBase64File(
+                      reader.result,
+                      file.name || (data.title || 'Sumaiya_Telecom_Share'),
+                      file.type || 'application/octet-stream'
+                    );
+                    resolve();
+                  } else {
+                    reject(new Error('Failed to read file'));
+                  }
+                };
+                reader.onerror = function() { reject(new Error('File read error')); };
+                reader.readAsDataURL(file);
+                return;
+              }
+              if (window.AndroidShareBridge) {
+                window.AndroidShareBridge.shareText(
+                  String((data && data.title) || ''),
+                  String((data && data.text) || ''),
+                  String((data && data.url) || '')
+                );
+                resolve();
+                return;
+              }
+              reject(new Error('Share unavailable'));
+            } catch (err) {
+              reject(err);
+            }
+          });
+        };
+      } catch (e) {}
+    }
+  }
 })();
 """.trimIndent()
 
@@ -500,21 +773,37 @@ private class AndroidDownloadBridge(private val context: Context) {
     @JavascriptInterface
     fun saveBase64File(dataUrlOrBase64: String, suggestedName: String, mimeType: String) {
         runCatching {
+            val header = if (dataUrlOrBase64.startsWith("data:") && dataUrlOrBase64.contains(",")) {
+                dataUrlOrBase64.substringBefore(",")
+            } else {
+                ""
+            }
             val cleanMime = mimeType.ifBlank {
-                if (dataUrlOrBase64.startsWith("data:")) {
-                    dataUrlOrBase64.substringAfter("data:").substringBefore(";").ifBlank { "application/octet-stream" }
+                if (header.startsWith("data:")) {
+                    header.substringAfter("data:").substringBefore(";").ifBlank { "application/octet-stream" }
                 } else {
                     "application/octet-stream"
                 }
             }
-            val rawBase64 = if (dataUrlOrBase64.contains(",")) {
+            val payload = if (dataUrlOrBase64.contains(",")) {
                 dataUrlOrBase64.substringAfter(",")
             } else {
                 dataUrlOrBase64
             }
-            val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
-            val safeName = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "sumaiya_export_${System.currentTimeMillis()}" }
+            val isBase64 = header.isEmpty() || header.contains(";base64", ignoreCase = true)
+            val bytes = if (isBase64) {
+                Base64.decode(payload, Base64.DEFAULT)
+            } else {
+                Uri.decode(payload).toByteArray(Charsets.UTF_8)
+            }
+
+            var safeName = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .ifBlank { "Sumaiya_Telecom_Backup_${System.currentTimeMillis()}" }
+            if (cleanMime.contains("json", ignoreCase = true) && !safeName.endsWith(".json", ignoreCase = true)) {
+                safeName = "${safeName.substringBeforeLast('.')}.json"
+            } else if (cleanMime.contains("pdf", ignoreCase = true) && !safeName.endsWith(".pdf", ignoreCase = true)) {
+                safeName = "${safeName.substringBeforeLast('.')}.pdf"
+            }
 
             val downloadsCacheDir = File(context.cacheDir, "downloads").apply { mkdirs() }
             val cachedFile = File(downloadsCacheDir, safeName)
@@ -539,17 +828,17 @@ private class AndroidDownloadBridge(private val context: Context) {
                 cachedFile
             )
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = cleanMime
+                type = if (cleanMime.contains("json", ignoreCase = true)) "application/json" else cleanMime
                 putExtra(Intent.EXTRA_STREAM, shareUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(shareIntent, "Open or Share $safeName").apply {
+            val chooser = Intent.createChooser(shareIntent, "Save or Share $safeName").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
 
             Handler(Looper.getMainLooper()).post {
-                Toast.makeText(context, "Saved $safeName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Saved to Downloads: $safeName", Toast.LENGTH_LONG).show()
             }
         }.onFailure { err ->
             Handler(Looper.getMainLooper()).post {
@@ -568,6 +857,95 @@ private class AndroidContactBridge(
     fun openContactPicker(requestId: String) {
         mainHandler.post {
             onPickRequested(requestId)
+        }
+    }
+}
+
+private class AndroidStorageBridge(private val context: Context) {
+    private val dir = File(context.filesDir, "st_kv_overflow").apply { mkdirs() }
+    private val lock = Any()
+
+    private fun fileForKey(key: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return File(dir, "$hex.dat")
+    }
+
+    @JavascriptInterface
+    fun hasKey(key: String): Boolean = synchronized(lock) {
+        runCatching { fileForKey(key).exists() }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun getItem(key: String): String? = synchronized(lock) {
+        runCatching {
+            val file = fileForKey(key)
+            if (!file.exists()) null else file.readText(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    @JavascriptInterface
+    fun setItem(key: String, value: String): Boolean = synchronized(lock) {
+        runCatching {
+            dir.mkdirs()
+            val target = fileForKey(key)
+            val tmp = File(dir, "${target.name}.tmp")
+            tmp.writeText(value, Charsets.UTF_8)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeText(value, Charsets.UTF_8)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    @JavascriptInterface
+    fun removeItem(key: String) {
+        synchronized(lock) {
+            runCatching {
+                val f = fileForKey(key)
+                if (f.exists()) f.delete()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun clearAll() {
+        synchronized(lock) {
+            runCatching {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+}
+
+private class AndroidClipboardBridge(private val context: Context) {
+    @JavascriptInterface
+    fun copyText(text: String): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Sumaiya Telecom", text))
+            true
+        }.getOrDefault(false)
+    }
+}
+
+private class AndroidShareBridge(private val context: Context) {
+    @JavascriptInterface
+    fun shareText(title: String, text: String, url: String) {
+        val body = listOf(title, text, url).filter { it.isNotBlank() }.joinToString("\n")
+        if (body.isBlank()) return
+        runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            val chooser = Intent.createChooser(sendIntent, title.ifBlank { "Share" }).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
         }
     }
 }
@@ -895,15 +1273,26 @@ fun WebAppScreen(
                 AndroidContactBridge { reqId -> openAndroidPhonebookForWeb(reqId) },
                 "AndroidContactBridge"
             )
+            addJavascriptInterface(AndroidStorageBridge(context.applicationContext), "AndroidStorageBridge")
+            addJavascriptInterface(AndroidClipboardBridge(context.applicationContext), "AndroidClipboardBridge")
+            addJavascriptInterface(AndroidShareBridge(context.applicationContext), "AndroidShareBridge")
 
             setDownloadListener(DownloadListener { dlUrl, _, contentDisposition, mimeType, _ ->
                 when {
                     dlUrl.startsWith("data:") -> {
-                        val fileName = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
-                        AndroidDownloadBridge(context.applicationContext).saveBase64File(dlUrl, fileName, mimeType)
+                        val fallbackExt = when {
+                            mimeType.contains("json", ignoreCase = true) || dlUrl.contains("json", ignoreCase = true) -> "Sumaiya_Telecom_Backup.json"
+                            mimeType.contains("pdf", ignoreCase = true) -> "Sumaiya_Telecom_Report.pdf"
+                            else -> URLUtil.guessFileName(dlUrl, contentDisposition, mimeType)
+                        }
+                        AndroidDownloadBridge(context.applicationContext).saveBase64File(dlUrl, fallbackExt, mimeType)
                     }
                     dlUrl.startsWith("blob:") -> {
-                        val guessed = URLUtil.guessFileName("export", contentDisposition, mimeType)
+                        val guessed = when {
+                            mimeType.contains("json", ignoreCase = true) -> "Sumaiya_Telecom_Backup_${System.currentTimeMillis()}.json"
+                            mimeType.contains("pdf", ignoreCase = true) -> "Sumaiya_Telecom_Report_${System.currentTimeMillis()}.pdf"
+                            else -> URLUtil.guessFileName("export", contentDisposition, mimeType)
+                        }
                         val safeMime = mimeType.replace("'", "")
                         val safeFile = guessed.replace("'", "")
                         val script = """
@@ -1007,19 +1396,75 @@ fun WebAppScreen(
                         return true
                     }
 
-                    val intent = runCatching {
-                        fileChooserParams?.createIntent()
-                    }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
+                    val acceptTypes = fileChooserParams?.acceptTypes.orEmpty()
+                    val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                    val wantsJson = acceptTypes.any { it.contains("json", ignoreCase = true) }
+                    val wantsPdf = acceptTypes.any { it.contains("pdf", ignoreCase = true) }
+                    val wantsOnlyImages = !wantsJson && !wantsPdf &&
+                        acceptTypes.any { it.contains("image", ignoreCase = true) }
+
+                    val intent = when {
+                        wantsJson -> {
+                            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf("application/json", "text/json", "text/plain", "application/octet-stream", "*/*")
+                                )
+                                if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                        }
+                        wantsPdf -> {
+                            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf("application/pdf", "application/x-pdf", "application/octet-stream", "*/*")
+                                )
+                                if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                        }
+                        wantsOnlyImages -> {
+                            val imgPick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "image/*"
+                                if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                            Intent.createChooser(imgPick, "Choose Image")
+                        }
+                        else -> {
+                            val baseIntent = runCatching {
+                                fileChooserParams?.createIntent()?.apply {
+                                    if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                }
+                            }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                            Intent.createChooser(baseIntent, "Choose File")
+                        }
                     }
+
                     return runCatching {
                         fileChooserLauncher.launch(intent)
                         true
                     }.getOrElse {
-                        pendingFileCallback = null
-                        filePathCallback?.onReceiveValue(null)
-                        false
+                        val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = if (wantsOnlyImages) "image/*" else "*/*"
+                            if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                        runCatching {
+                            fileChooserLauncher.launch(fallbackIntent)
+                            true
+                        }.getOrElse {
+                            pendingFileCallback = null
+                            filePathCallback?.onReceiveValue(null)
+                            false
+                        }
                     }
                 }
 
